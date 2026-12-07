@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Deriv Auto Bot - R_100</title>
+  <style>
+    body { background: #0f172a; color: #e2e8f0; font-family: monospace; padding: 15px; }
+    .card { background: #1e293b; padding: 15px; border-radius: 10px; margin-bottom: 12px; }
+    button { width: 100%; padding: 14px; font-size: 16px; font-weight: bold; border: none; border-radius: 8px; cursor: pointer; }
+    .start { background: #10b981; color: #fff; }
+    .stop { background: #ef4444; color: #fff; margin-top: 8px; }
+    #log { background: #020617; height: 320px; overflow-y: auto; padding: 10px; border-radius: 8px; font-size: 12px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h3 style="margin:0 0 8px 0;">🤖 Bot Deriv DIGITOVER 1 (R_100)</h3>
+    <div>Saldo: <strong id="bal">-</strong> | Profit Sesi: <strong id="prof">$0.00</strong></div>
+    <div>Stake Berikutnya: <strong id="stk">$0.35</strong> | Status: <strong id="stat">SIAP</strong></div>
+    <br>
+    <button class="start" onclick="startBot()">▶ MULAI BOT</button>
+    <button class="stop" onclick="stopBot()">⏹ BERHENTI</button>
+  </div>
+  <div id="log"></div>
+
+  <script>
+    const API_TOKEN = 'pat_fb273586b21d5be2d5bc9c85cec8e770e0230eddfd0ff66f164d6cd9a1001865';
+    const APP_ID = 1089;
+    const SYMBOL = 'R_100';
+    const INITIAL_STAKE = 0.35;
+    const MARTINGALE_FACTOR = 5.3;
+    const PREDICTION = '1';
+    const SESSION_TAKE_PROFIT = 1.0;
+    const STOP_LOSS = 100.0;
+    const REST_HOURS = 2;
+
+    let ws, pingInt, restTimer;
+    let currentStake = INITIAL_STAKE;
+    let sessionProfit = 0;
+    let isRunning = false;
+    let waitingResult = false;
+
+    function addLog(msg) {
+      const box = document.getElementById('log');
+      const time = new Date().toLocaleTimeString('id-ID');
+      box.innerHTML = `[${time}] ${msg}<br>` + box.innerHTML;
+    }
+
+    function updateUI(status) {
+      if (status) document.getElementById('stat').innerText = status;
+      document.getElementById('prof').innerText = `$${sessionProfit.toFixed(2)}`;
+      document.getElementById('stk').innerText = `$${currentStake.toFixed(2)}`;
+    }
+
+    function startBot() {
+      if (isRunning) return;
+      isRunning = true;
+      sessionProfit = 0;
+      currentStake = INITIAL_STAKE;
+      connect();
+    }
+
+    function stopBot() {
+      isRunning = false;
+      waitingResult = false;
+      clearInterval(pingInt);
+      clearTimeout(restTimer);
+      if (ws) ws.close();
+      updateUI('BERHENTI');
+      addLog('🛑 Bot dihentikan manual.');
+    }
+
+    function connect() {
+      if (!isRunning) return;
+      updateUI('MENGHUBUNGKAN...');
+      addLog('Menghubungkan ke server Deriv...');
+      ws = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${APP_ID}`);
+
+      ws.onopen = () => {
+        addLog('Terhubung! Otorisasi token...');
+        ws.send(JSON.stringify({ authorize: API_TOKEN }));
+        clearInterval(pingInt);
+        pingInt = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ping: 1 }));
+        }, 25000);
+      };
+
+      ws.onmessage = (event) => {
+        const res = JSON.parse(event.data);
+        if (res.error) {
+          addLog(`⚠️ Error: ${res.error.message}`);
+          waitingResult = false;
+          if (isRunning) setTimeout(buyContract, 3000);
+          return;
+        }
+        if (res.msg_type === 'authorize') {
+          document.getElementById('bal').innerText = `$${res.authorize.balance}`;
+          addLog(`✅ Login sukses! Saldo: $${res.authorize.balance}`);
+          updateUI('TRADING');
+          waitingResult = false;
+          buyContract();
+        }
+        if (res.msg_type === 'proposal_open_contract' && res.proposal_open_contract.is_sold) {
+          waitingResult = false;
+          const profit = parseFloat(res.proposal_open_contract.profit);
+          sessionProfit += profit;
+          if (profit > 0) {
+            addLog(`✅ WIN +$${profit.toFixed(2)} | Sesi: $${sessionProfit.toFixed(2)}`);
+            currentStake = INITIAL_STAKE;
+          } else {
+            addLog(`❌ LOSS -$${Math.abs(profit).toFixed(2)} | Sesi: $${sessionProfit.toFixed(2)}`);
+            currentStake = parseFloat((currentStake * MARTINGALE_FACTOR).toFixed(2));
+          }
+          updateUI();
+          checkTarget();
+        }
+      };
+
+      ws.onclose = () => {
+        clearInterval(pingInt);
+        waitingResult = false;
+        if (isRunning && document.getElementById('stat').innerText !== 'ISTIRAHAT 2 JAM') {
+          addLog('🔄 Koneksi terputus, menyambung ulang 5 detik...');
+          setTimeout(connect, 5000);
+        }
+      };
+    }
+
+    function buyContract() {
+      if (!isRunning || waitingResult || ws.readyState !== WebSocket.OPEN) return;
+      waitingResult = true;
+      addLog(`Membeli DIGITOVER ${PREDICTION} | Stake: $${currentStake}`);
+      ws.send(JSON.stringify({
+        buy: 1,
+        price: currentStake,
+        subscribe: 1,
+        parameters: {
+          amount: currentStake,
+          basis: 'stake',
+          contract_type: 'DIGITOVER',
+          currency: 'USD',
+          duration: 1,
+          duration_unit: 't',
+          symbol: SYMBOL,
+          barrier: PREDICTION
+        }
+      }));
+    }
+
+    function checkTarget() {
+      if (sessionProfit <= -STOP_LOSS) {
+        addLog(`🛑 STOP LOSS TERCAPAI ($${sessionProfit.toFixed(2)}).`);
+        stopBot();
+        return;
+      }
+      if (sessionProfit >= SESSION_TAKE_PROFIT) {
+        addLog(`🎯 TARGET PROFIT TERCAPAI (+$${sessionProfit.toFixed(2)})!`);
+        addLog(`💤 Istirahat otomatis selama ${REST_HOURS} jam...`);
+        updateUI('ISTIRAHAT 2 JAM');
+        ws.close();
+        restTimer = setTimeout(() => {
+          addLog('⏰ Waktu istirahat selesai! Mulai sesi baru...');
+          sessionProfit = 0;
+          currentStake = INITIAL_STAKE;
+          connect();
+        }, REST_HOURS * 60 * 60 * 1000);
+        return;
+      }
+      setTimeout(buyContract, 1500);
+    }
+  </script>
+</body>
+</html>
